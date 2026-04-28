@@ -3703,8 +3703,8 @@ pub fn submitForm(self: *Frame, submitter_: ?*Element, form_: ?*Element.Html.For
     const form_element = form.asElement();
 
     const submit_button: ?*Element = blk: {
-      const s = submitter_ orelse break :blk null;
-      break :blk if (Element.Html.Form.isSubmitButton(s)) s else null;
+        const s = submitter_ orelse break :blk null;
+        break :blk if (Element.Html.Form.isSubmitButton(s)) s else null;
     };
 
     const target_name_: ?[]const u8 = blk: {
