@@ -3753,7 +3753,9 @@ pub fn submitForm(self: *Frame, submitter_: ?*Element, form_: ?*Element.Html.For
     const arena = try self._session.getArena(.medium, "submitForm");
     errdefer self._session.releaseArena(arena);
 
-    const enctype = form_element.getAttributeSafe(comptime .wrap("enctype"));
+    const enctype_attr = form_element.getAttributeSafe(comptime .wrap("enctype"));
+    const method = form_element.getAttributeSafe(comptime .wrap("method")) orelse "";
+    const is_post = std.ascii.eqlIgnoreCase(method, "post");
 
     // Get charset from accept-charset attribute or fall back to document charset
     const charset: []const u8 = blk: {
@@ -3767,21 +3769,39 @@ pub fn submitForm(self: *Frame, submitter_: ?*Element, form_: ?*Element.Html.For
         break :blk self.charset;
     };
 
-    var buf = std.Io.Writer.Allocating.init(arena);
-    try form_data.write(.{ .enctype = enctype, .charset = charset, .allocator = arena }, &buf.writer);
+    var boundary_buf: [36]u8 = undefined;
+    // GET ignores enctype per HTML spec; only resolve the union for POST.
+    const encoding: FormData.EncType = blk: {
+        if (is_post) {
+            if (enctype_attr) |attr| {
+                if (std.ascii.eqlIgnoreCase(attr, "multipart/form-data")) {
+                    @import("../id.zig").uuidv4(&boundary_buf);
+                    break :blk .{ .formdata = &boundary_buf };
+                }
+                if (!std.ascii.eqlIgnoreCase(attr, "application/x-www-form-urlencoded")) {
+                    log.warn(.not_implemented, "FormData.encoding", .{ .encoding = attr });
+                }
+            }
+        }
+        break :blk .urlencode;
+    };
 
-    const method = form_element.getAttributeSafe(comptime .wrap("method")) orelse "";
+    var buf = std.Io.Writer.Allocating.init(arena);
+    try form_data.write(.{ .encoding = encoding, .charset = charset, .allocator = arena }, &buf.writer);
+
     var action = form_element.getAttributeSafe(comptime .wrap("action")) orelse self.url;
 
     var opts = NavigateOpts{
         .reason = .form,
         .kind = .{ .push = null },
     };
-    if (std.ascii.eqlIgnoreCase(method, "post")) {
+    if (is_post) {
         opts.method = .POST;
         opts.body = buf.written();
-        // form_data.write currently only supports this encoding, so we know this has to be the content type
-        opts.header = "Content-Type: application/x-www-form-urlencoded";
+        opts.header = switch (encoding) {
+            .urlencode => "Content-Type: application/x-www-form-urlencoded",
+            .formdata => |b| try std.fmt.allocPrintSentinel(arena, "Content-Type: multipart/form-data; boundary={s}", .{b}, 0),
+        };
     } else {
         action = try URL.concatQueryString(arena, action, buf.written());
     }
